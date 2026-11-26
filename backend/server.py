@@ -1,4 +1,5 @@
 import json
+import db
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOST, PORT = "127.0.0.1", 8000
@@ -20,5 +21,6 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(cuerpo)
 
 
+db.init()
 print(f"Servidor en http://{HOST}:{PORT}")
 ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
