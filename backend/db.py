@@ -138,6 +138,16 @@ def conectar():
     return con
 
 
+def q(sql, params=()):
+    with conectar() as con:
+        return [dict(fila) for fila in con.execute(sql, params)]
+
+
+def x(sql, params=()):
+    with conectar() as con:
+        return con.execute(sql, params).lastrowid
+
+
 def hash_clave(clave):
     return hashlib.sha256(clave.encode()).hexdigest()
 
