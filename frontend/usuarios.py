@@ -21,7 +21,8 @@ CAMPOS = [
     ("titulo", "Título alcanzado", None),
     ("especializacion", "Área de especialización", None),
 ]
-COLUMNAS = ("usuario", "nombre", "rol", "cedula", "telefono", "correo")
+COLUMNAS = [("usuario", "Usuario"), ("nombre", "Nombre"), ("rol", "Rol"), ("cedula", "Cédula"),
+            ("telefono", "Teléfono"), ("correo", "Correo")]
 
 
 def editar(parent, datos):
@@ -32,41 +33,26 @@ def editar(parent, datos):
 
 def crear(parent):
     marco = ttk.Frame(parent, padding=5)
-    tabla = ttk.Treeview(marco, columns=COLUMNAS, show="headings")
-    for c in COLUMNAS:
-        tabla.heading(c, text=c.capitalize())
-    usuarios = {}
+    tabla = ui.tabla(marco, COLUMNAS)
 
     def cargar():
-        tabla.delete(*tabla.get_children())
-        for u in ui.intentar(api.llamar, "GET", "/usuarios") or []:
-            usuarios[str(u["id"])] = u
-            tabla.insert("", "end", iid=u["id"], values=[u[c] or "" for c in COLUMNAS])
-
-    def seleccionado():
-        sel = tabla.selection()
-        if not sel:
-            messagebox.showwarning("Aviso", "Seleccione un usuario")
-        return usuarios[sel[0]] if sel else None
+        ui.llenar(tabla, ui.intentar(api.llamar, "GET", "/usuarios") or [])
 
     def nuevo():
         editar(marco, {"rol": "maestro"})
         cargar()
 
     def modificar():
-        if u := seleccionado():
+        if u := ui.seleccionado(tabla):
             editar(marco, u)
             cargar()
 
     def borrar():
-        if (u := seleccionado()) and messagebox.askyesno("Confirmar", f"¿Borrar a {u['nombre']}?"):
+        if (u := ui.seleccionado(tabla)) and messagebox.askyesno("Confirmar", f"¿Borrar a {u['nombre']}?"):
             ui.intentar(api.llamar, "DELETE", f"/usuarios/{u['id']}")
             cargar()
 
-    botones = ttk.Frame(marco)
-    botones.pack(fill="x")
-    for texto, comando in (("Nuevo", nuevo), ("Editar", modificar), ("Borrar", borrar)):
-        ttk.Button(botones, text=texto, command=comando).pack(side="left", padx=2, pady=5)
+    ui.botones(marco, [("Nuevo", nuevo), ("Editar", modificar), ("Borrar", borrar)])
     tabla.pack(fill="both", expand=True)
     tabla.bind("<Double-1>", lambda e: modificar())
     cargar()

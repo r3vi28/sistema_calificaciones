@@ -10,6 +10,10 @@ FORMATOS = {
 }
 
 
+def fecha(texto):
+    return datetime.strptime(texto, "%d/%m/%Y").date()
+
+
 def validar(datos, obligatorios):
     for campo in obligatorios:
         if not str(datos.get(campo) or "").strip():
@@ -21,6 +25,6 @@ def validar(datos, obligatorios):
             raise ValueError(FORMATOS[campo][1])
         if campo.startswith("fecha"):
             try:
-                datetime.strptime(valor, "%d/%m/%Y")
+                fecha(valor)
             except ValueError:
                 raise ValueError(f"Fecha inválida en {campo.replace('_', ' ')}, use dd/mm/aaaa") from None

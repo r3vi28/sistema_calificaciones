@@ -36,6 +36,37 @@ def valores(variables):
     return {k: v.get().strip() if isinstance(v, tk.StringVar) else v.get() for k, v in variables.items()}
 
 
+def tabla(parent, columnas):
+    """columnas: lista de (clave, título)."""
+    t = ttk.Treeview(parent, columns=[c for c, _ in columnas], show="headings")
+    for c, titulo in columnas:
+        t.heading(c, text=titulo)
+    t.filas = {}
+    return t
+
+
+def llenar(t, filas):
+    t.delete(*t.get_children())
+    t.filas = {str(f["id"]): f for f in filas}
+    for f in filas:
+        t.insert("", "end", iid=f["id"], values=["" if f.get(c) is None else f[c] for c in t["columns"]])
+
+
+def seleccionado(t):
+    sel = t.selection()
+    if not sel:
+        messagebox.showwarning("Aviso", "Seleccione una fila de la tabla")
+    return t.filas[sel[0]] if sel else None
+
+
+def botones(parent, acciones):
+    marco = ttk.Frame(parent)
+    marco.pack(fill="x")
+    for texto, comando in acciones:
+        ttk.Button(marco, text=texto, command=comando).pack(side="left", padx=2, pady=5)
+    return marco
+
+
 def intentar(funcion, *args, parent=None):
     try:
         return funcion(*args)
