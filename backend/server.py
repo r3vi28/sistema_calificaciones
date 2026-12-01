@@ -113,13 +113,21 @@ def seccion(u, id_, editar=False):
 
 
 def listar_secciones(u, d, _):
+    """Secciones del año escolar actual, o del indicado en d["anio"] (histórico)."""
     filtro = "" if u["rol"] == "admin" else (
         "AND (tutor_id = :yo OR id IN (SELECT seccion_id FROM seccion_asignaturas WHERE maestro_id = :yo))"
     )
     return db.q(
-        f"SELECT * FROM secciones WHERE anio_escolar = (SELECT anio_escolar FROM centro) {filtro} ORDER BY curso, letra",
-        {"yo": u["id"]},
+        f"SELECT * FROM secciones WHERE anio_escolar = COALESCE(:anio, (SELECT anio_escolar FROM centro)) {filtro}"
+        " ORDER BY curso, letra",
+        {"yo": u["id"], "anio": d.get("anio")},
     )
+
+
+def listar_anios(u, d, _):
+    """Años escolares con secciones, el más reciente primero (incluye el actual)."""
+    filas = db.q("SELECT anio_escolar FROM secciones UNION SELECT anio_escolar FROM centro ORDER BY 1 DESC")
+    return [f["anio_escolar"] for f in filas]
 
 
 def edad(nacimiento):
@@ -148,13 +156,14 @@ def guardar_seccion(u, d, id_):
     with db.conectar() as con:
         if id_:
             con.execute(
-                "UPDATE secciones SET curso = ?, letra = ?, tutor_id = ?, tutor_nombre = ? WHERE id = ?",
+                "UPDATE secciones SET curso = ?, letra = ?, tutor_id = ?, tutor_nombre = ?,"
+                " director_nombre = (SELECT nombre FROM usuarios WHERE rol = 'admin' ORDER BY id LIMIT 1) WHERE id = ?",
                 (curso, letra, d["tutor_id"], nombres.get(d["tutor_id"]), id_),
             )
         else:
             id_ = con.execute(
-                "INSERT INTO secciones (curso, letra, anio_escolar, tutor_id, tutor_nombre)"
-                " VALUES (?, ?, (SELECT anio_escolar FROM centro), ?, ?)",
+                "INSERT INTO secciones (curso, letra, anio_escolar, tutor_id, tutor_nombre, director_nombre)"
+                " VALUES (?, ?, (SELECT anio_escolar FROM centro), ?, ?, (SELECT nombre FROM usuarios WHERE rol = 'admin' ORDER BY id LIMIT 1))",
                 (curso, letra, d["tutor_id"], nombres.get(d["tutor_id"])),
             ).lastrowid
         con.execute("DELETE FROM seccion_asignaturas WHERE seccion_id = ?", (id_,))
@@ -262,8 +271,7 @@ def ver_informe(u, d, seccion_id):
         estudiantes = [e for e in estudiantes if e["id"] == int(d["estudiante"])]
     else:
         estudiantes = [e for e in estudiantes if not e["retirado"]]
-    directora = db.q("SELECT nombre FROM usuarios WHERE rol = 'admin' ORDER BY id LIMIT 1")
-    html = informes.generar(ver_centro(u, d, None), s, directora[0]["nombre"] if directora else "", periodo,
+    html = informes.generar(ver_centro(u, d, None), s, s["director_nombre"] or "", periodo,
                             competencias, [(e, areas.get(e["id"], [])) for e in estudiantes])
     return {"html": html}
 
@@ -274,6 +282,12 @@ def calcular(s, asignatura_id):
     competencias = db.q(
         "SELECT id, codigo, titulo FROM competencias WHERE curso = ? AND activa = 1 ORDER BY codigo", (s["curso"],)
     )
+    if not db.q("SELECT 1 FROM centro WHERE anio_escolar = ?", (s["anio_escolar"],)):
+        competencias = db.q(
+            "SELECT DISTINCT c.id, c.codigo, c.titulo FROM competencias c JOIN notas n ON n.competencia_id = c.id"
+            " JOIN estudiantes e ON e.id = n.estudiante_id WHERE e.seccion_id = ? ORDER BY c.codigo",
+            (seccion_id,),
+        ) or competencias
     estudiantes = db.q("SELECT id, numero, nombre, retirado FROM estudiantes WHERE seccion_id = ? ORDER BY numero", (seccion_id,))
     notas = db.q(
         "SELECT n.* FROM notas n JOIN estudiantes e ON e.id = n.estudiante_id WHERE e.seccion_id = ? AND n.asignatura_id = ?",
@@ -333,6 +347,41 @@ def guardar_nota(u, d, _):
         )
 
 
+def listar_competencias(u, d, _):
+    solo_admin(u)
+    return db.q("SELECT * FROM competencias WHERE activa = 1 ORDER BY curso, codigo")
+
+
+def guardar_competencia(u, d, id_):
+    """Cambia la descripción y el título. Si la competencia tiene notas de años pasados, el título nuevo va en
+    una fila nueva y la vieja queda inactiva, para que el histórico conserve el título original."""
+    solo_admin(u)
+    validar(d, ["titulo"])
+    filas = db.q("SELECT * FROM competencias WHERE id = ? AND activa = 1", (id_,))
+    if not filas:
+        raise FileNotFoundError("Competencia no encontrada")
+    c = filas[0]
+    with db.conectar() as con:
+        con.execute("UPDATE competencias SET descripcion = ? WHERE id = ?", (d.get("descripcion"), id_))
+        for curso in range(1, 7) if d.get("todos") else [c["curso"]]:
+            fila = con.execute("SELECT id, titulo FROM competencias WHERE curso = ? AND codigo = ? AND activa = 1",
+                               (curso, c["codigo"])).fetchone()
+            if fila["titulo"] == d["titulo"]:
+                continue
+            if con.execute(
+                "SELECT 1 FROM notas n JOIN estudiantes e ON e.id = n.estudiante_id JOIN secciones s ON s.id = e.seccion_id"
+                " WHERE n.competencia_id = ? AND s.anio_escolar = (SELECT anio_escolar FROM centro)", (fila["id"],)
+            ).fetchone():
+                raise ValueError(f"{c['codigo']} de {curso}° ya tiene calificaciones este año escolar. "
+                                 "Cambie el título al iniciar el próximo año escolar.")
+            if con.execute("SELECT 1 FROM notas WHERE competencia_id = ?", (fila["id"],)).fetchone():
+                con.execute("UPDATE competencias SET activa = 0 WHERE id = ?", (fila["id"],))
+                con.execute("INSERT INTO competencias (curso, codigo, titulo, descripcion)"
+                            " SELECT curso, codigo, ?, descripcion FROM competencias WHERE id = ?", (d["titulo"], fila["id"]))
+            else:
+                con.execute("UPDATE competencias SET titulo = ? WHERE id = ?", (d["titulo"], fila["id"]))
+
+
 RUTAS = {
     ("GET", "estado"): lambda u, d, _: {"ok": True},
     ("POST", "login"): login,
@@ -356,6 +405,9 @@ RUTAS = {
     ("GET", "boletin"): ver_boletin,
     ("GET", "resumen"): ver_resumen,
     ("GET", "informe"): ver_informe,
+    ("GET", "anios"): listar_anios,
+    ("GET", "competencias"): listar_competencias,
+    ("PUT", "competencias"): guardar_competencia,
 }
 PUBLICAS = {"estado", "login"}
 

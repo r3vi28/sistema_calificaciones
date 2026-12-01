@@ -6,6 +6,7 @@ import api
 import boletin
 import calificaciones
 import centro
+import competencias
 import estudiantes
 import ui
 import usuarios
@@ -41,8 +42,9 @@ def principal(yo):
     pestanas.add(calificaciones.crear(pestanas, yo), text="Registrar calificaciones")
     pestanas.add(boletin.crear(pestanas, yo), text="Resumen e informes")
     if yo["rol"] == "admin":
-        ttk.Button(barra, text="Datos del centro", command=lambda: centro.abrir(root), bootstyle="light").pack(side="right", padx=3)
+        ttk.Button(barra, text="Datos del centro", command=lambda: (centro.abrir(root), principal(yo)), bootstyle="light").pack(side="right", padx=3)
         pestanas.add(usuarios.crear(pestanas), text="Usuarios")
+        pestanas.add(competencias.crear(pestanas), text="Competencias")
 
 
 def cerrar_sesion():

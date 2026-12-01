@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS secciones (
     anio_escolar TEXT NOT NULL,
     tutor_id INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
     tutor_nombre TEXT NOT NULL,
+    director_nombre TEXT,
     UNIQUE (curso, letra, anio_escolar)
 );
 
@@ -155,6 +156,11 @@ def hash_clave(clave):
 def init():
     with conectar() as con:
         con.executescript(ESQUEMA)
+        try:  # bases de datos creadas antes de guardar la directora por sección
+            con.execute("ALTER TABLE secciones ADD COLUMN director_nombre TEXT")
+        except sqlite3.OperationalError:
+            pass
+        con.execute("UPDATE secciones SET director_nombre = (SELECT nombre FROM usuarios WHERE rol = 'admin' ORDER BY id LIMIT 1) WHERE director_nombre IS NULL")
         con.executemany("INSERT OR IGNORE INTO asignaturas (nombre, solo_segundo_ciclo) VALUES (?, ?)", ASIGNATURAS)
         con.executemany(
             "INSERT OR IGNORE INTO competencias (curso, codigo, titulo) VALUES (?, ?, ?)",

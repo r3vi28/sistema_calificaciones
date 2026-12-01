@@ -19,7 +19,10 @@ COLUMNAS_FINAL = [("final", "Promedio / Final"), ("rango", "Nivel"), ("rec_final
 
 def crear(parent, yo):
     marco = ttk.Frame(parent, padding=5)
-    elegido, combos = ui.selectores(marco, [("seccion", "Sección:", 10), ("estudiante", "Estudiante:", 40), ("vista", "Ver:", 8)])
+    elegido, combos = ui.selectores(marco, [("anio", "Año escolar:", 10), ("seccion", "Sección:", 10),
+                                            ("estudiante", "Estudiante:", 40), ("vista", "Ver:", 8)])
+    combos["anio"]["values"] = ui.intentar(api.llamar, "GET", "/anios") or []
+    elegido["anio"].set(next(iter(combos["anio"]["values"]), ""))
     combos["vista"]["values"] = list(TITULOS)
     elegido["vista"].set("Final")
     botones = ttk.Frame(marco)
@@ -39,7 +42,7 @@ def crear(parent, yo):
 
     def cargar_secciones():
         lista_secciones.clear()
-        for s in ui.intentar(api.llamar, "GET", "/secciones") or []:
+        for s in ui.intentar(api.llamar, "GET", f"/secciones?anio={elegido['anio'].get()}") or []:
             if yo["rol"] == "admin" or s["tutor_id"] == yo["id"]:
                 lista_secciones[secciones.nombre(s)] = s["id"]
         combos["seccion"]["values"] = list(lista_secciones)
@@ -94,6 +97,14 @@ def crear(parent, yo):
     ui.botones(botones, [("Imprimir informe del estudiante", lambda: imprimir(False)),
                          ("Imprimir informes de toda la sección", lambda: imprimir(True))])
     combos["seccion"]["postcommand"] = cargar_secciones  # recarga al abrir la lista
+    def cambiar_anio(event=None):
+        for clave in ("seccion", "estudiante"):
+            elegido[clave].set("")
+            combos[clave]["values"] = []
+        cargar_secciones()
+        cargar_boletin()
+
+    combos["anio"].bind("<<ComboboxSelected>>", cambiar_anio)
     combos["seccion"].bind("<<ComboboxSelected>>", cargar_estudiantes)
     combos["estudiante"].bind("<<ComboboxSelected>>", cargar_boletin)
     combos["vista"].bind("<<ComboboxSelected>>", ver)
