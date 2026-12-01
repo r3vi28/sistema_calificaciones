@@ -39,7 +39,7 @@ def principal(yo):
     pestanas.pack(fill="both", expand=True)
     pestanas.add(estudiantes.crear(pestanas, yo), text="Secciones y estudiantes")
     pestanas.add(calificaciones.crear(pestanas, yo), text="Registrar calificaciones")
-    pestanas.add(boletin.crear(pestanas, yo), text="Resumen por estudiante")
+    pestanas.add(boletin.crear(pestanas, yo), text="Resumen e informes")
     if yo["rol"] == "admin":
         ttk.Button(barra, text="Datos del centro", command=lambda: centro.abrir(root), bootstyle="light").pack(side="right", padx=3)
         pestanas.add(usuarios.crear(pestanas), text="Usuarios")

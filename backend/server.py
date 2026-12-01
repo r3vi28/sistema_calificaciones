@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
 import db
+import informes
 import logica
 from validar import fecha, validar
 
@@ -212,36 +213,59 @@ def permiso_notas(u, seccion_id, asignatura_id):
     return s
 
 
-def ver_boletin(u, d, estudiante_id):
-    """Todas las áreas de un estudiante y su estado general. editable: si el usuario puede registrar esa área."""
-    filas = db.q("SELECT seccion_id FROM estudiantes WHERE id = ?", (estudiante_id,))
-    if not filas:
-        raise FileNotFoundError("Estudiante no encontrado")
-    s = seccion(u, filas[0]["seccion_id"])
-    areas, competencias = [], []
+def areas_seccion(u, s):
+    """Áreas (asignaturas con sus notas) de cada estudiante de la sección: {estudiante_id: [área, ...]},
+    y las competencias del curso. editable: si el usuario puede registrar esa área."""
+    por_estudiante, competencias = {}, []
     for a in s["asignaturas"]:
         datos = calcular(s, a["asignatura_id"])
         competencias = datos["competencias"]
-        e = next(e for e in datos["estudiantes"] if e["id"] == estudiante_id)
         editable = u["rol"] == "admin" or a["maestro_id"] == u["id"]
-        areas.append(e | {"id": a["asignatura_id"], "asignatura": a["nombre"], "editable": editable})
-    return {"areas": areas, "competencias": competencias, "estado": logica.estado(areas)}
+        for e in datos["estudiantes"]:
+            area = e | {"id": a["asignatura_id"], "asignatura": a["nombre"], "editable": editable}
+            por_estudiante.setdefault(e["id"], []).append(area)
+    return por_estudiante, competencias
+
+
+def ver_boletin(u, d, estudiante_id):
+    """Todas las áreas de un estudiante y su estado general."""
+    filas = db.q("SELECT seccion_id FROM estudiantes WHERE id = ?", (estudiante_id,))
+    if not filas:
+        raise FileNotFoundError("Estudiante no encontrado")
+    areas, competencias = areas_seccion(u, seccion(u, filas[0]["seccion_id"]))
+    suyas = areas.get(estudiante_id, [])
+    return {"areas": suyas, "competencias": competencias, "estado": logica.estado(suyas)}
 
 
 def ver_resumen(u, d, seccion_id):
     """Nota final de cada asignatura y estado general de todos los estudiantes de la sección."""
     s = seccion(u, seccion_id)
-    estudiantes = {e["id"]: e for e in db.q(
-        "SELECT id, numero, nombre FROM estudiantes WHERE seccion_id = ? ORDER BY numero", (seccion_id,))}
-    areas = {i: [] for i in estudiantes}
-    for a in s["asignaturas"]:
-        for e in calcular(s, a["asignatura_id"])["estudiantes"]:
-            estudiantes[e["id"]][f"a{a['asignatura_id']}"] = e["final"]
-            areas[e["id"]].append(e)
-    for i, e in estudiantes.items():
-        e["estado"] = logica.estado(areas[i])
+    areas, _ = areas_seccion(u, s)
+    estudiantes = db.q("SELECT id, numero, nombre FROM estudiantes WHERE seccion_id = ? ORDER BY numero", (seccion_id,))
+    for e in estudiantes:
+        for a in areas.get(e["id"], []):
+            e[f"a{a['id']}"] = a["final"]
+        e["estado"] = logica.estado(areas.get(e["id"], []))
     asignaturas = [{"id": a["asignatura_id"], "nombre": a["nombre"]} for a in s["asignaturas"]]
-    return {"asignaturas": asignaturas, "estudiantes": list(estudiantes.values())}
+    return {"asignaturas": asignaturas, "estudiantes": estudiantes}
+
+
+def ver_informe(u, d, seccion_id):
+    """HTML imprimible. d: periodo (1-4 o final) y, opcional, estudiante. Solo directora o tutor/a."""
+    s = seccion(u, seccion_id, editar=True)
+    periodo = d.get("periodo", "final")
+    if periodo not in ("1", "2", "3", "4", "final"):
+        raise ValueError("Periodo inválido")
+    areas, competencias = areas_seccion(u, s)
+    estudiantes = db.q("SELECT id, numero, nombre, retirado FROM estudiantes WHERE seccion_id = ? ORDER BY numero", (seccion_id,))
+    if d.get("estudiante"):
+        estudiantes = [e for e in estudiantes if e["id"] == int(d["estudiante"])]
+    else:
+        estudiantes = [e for e in estudiantes if not e["retirado"]]
+    directora = db.q("SELECT nombre FROM usuarios WHERE rol = 'admin' ORDER BY id LIMIT 1")
+    html = informes.generar(ver_centro(u, d, None), s, directora[0]["nombre"] if directora else "", periodo,
+                            competencias, [(e, areas.get(e["id"], [])) for e in estudiantes])
+    return {"html": html}
 
 
 def calcular(s, asignatura_id):
@@ -331,6 +355,7 @@ RUTAS = {
     ("PUT", "notas"): guardar_nota,
     ("GET", "boletin"): ver_boletin,
     ("GET", "resumen"): ver_resumen,
+    ("GET", "informe"): ver_informe,
 }
 PUBLICAS = {"estado", "login"}
 

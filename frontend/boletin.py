@@ -1,3 +1,8 @@
+import tempfile
+import webbrowser
+from pathlib import Path
+from tkinter import messagebox
+
 import ttkbootstrap as ttk
 
 import api
@@ -17,8 +22,12 @@ def crear(parent, yo):
     elegido, combos = ui.selectores(marco, [("seccion", "Sección:", 10), ("estudiante", "Estudiante:", 40), ("vista", "Ver:", 8)])
     combos["vista"]["values"] = list(TITULOS)
     elegido["vista"].set("Final")
+    botones = ttk.Frame(marco)
+    botones.pack(fill="x", pady=(10, 0))
+    ttk.Label(marco, text="Los informes se imprimen según lo elegido en \"Ver\": P1 a P4 = informe parcial, Final = informe final.",
+              bootstyle="secondary").pack(anchor="w", pady=(10, 0))
     estado = ttk.Label(marco, font=("", 14, "bold"))
-    estado.pack(anchor="w", pady=(12, 4))
+    estado.pack(anchor="w", pady=(4, 4))
     titulo = ttk.Label(marco, font=("", 12, "bold"), bootstyle="primary")
     titulo.pack(anchor="w")
     tabla = ttk.Treeview(marco, show="tree headings", bootstyle="primary")
@@ -70,6 +79,20 @@ def crear(parent, yo):
                     valores = ["", ui.formato(a[f"{c['codigo']}_{vista}"]), ui.formato(a[f"{c['codigo']}_R{vista}"])]
                 tabla.insert(area, "end", text=f"{c['codigo']}  {c['titulo']}", values=valores)
 
+    def imprimir(todos):
+        if not elegido["estudiante"].get():
+            return messagebox.showwarning("Aviso", "Primero elija una sección y un estudiante")
+        vista = elegido["vista"].get()
+        consulta = "periodo=" + ("final" if vista == "Final" else vista[1:])
+        if not todos:
+            consulta += f"&estudiante={lista_estudiantes[elegido['estudiante'].get()]}"
+        if r := ui.intentar(api.llamar, "GET", f"/informe/{lista_secciones[elegido['seccion'].get()]}?{consulta}"):
+            with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="utf-8") as archivo:
+                archivo.write(r["html"])
+            webbrowser.open(Path(archivo.name).as_uri())
+
+    ui.botones(botones, [("Imprimir informe del estudiante", lambda: imprimir(False)),
+                         ("Imprimir informes de toda la sección", lambda: imprimir(True))])
     combos["seccion"]["postcommand"] = cargar_secciones  # recarga al abrir la lista
     combos["seccion"].bind("<<ComboboxSelected>>", cargar_estudiantes)
     combos["estudiante"].bind("<<ComboboxSelected>>", cargar_boletin)

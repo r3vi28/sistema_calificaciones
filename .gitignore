@@ -1,5 +1,4 @@
 __pycache__/
 *.db
-backend/reportes/
 .venv/
 backend/datos_prueba.py
