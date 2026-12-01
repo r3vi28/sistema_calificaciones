@@ -1,5 +1,7 @@
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import messagebox
+
+import ttkbootstrap as ttk
 
 import api
 import secciones
@@ -30,7 +32,7 @@ COLUMNAS = [("numero", "No."), ("nombre", "Nombre y apellido"), ("sexo", "Sexo")
 def crear(parent, yo):
     marco = ttk.Frame(parent, padding=5)
     arriba = ttk.Frame(marco)
-    arriba.pack(fill="x")
+    arriba.pack(fill="x", pady=(0, 10))
     ttk.Label(arriba, text="Sección:").pack(side="left")
     elegida = tk.StringVar()
     combo = ttk.Combobox(arriba, textvariable=elegida, state="readonly", width=45)
@@ -100,7 +102,8 @@ def crear(parent, yo):
     if yo["rol"] == "admin":
         for texto, comando in (("Borrar sección", borrar_seccion), ("Editar sección", editar_seccion),
                                ("Nueva sección", nueva_seccion)):
-            ttk.Button(arriba, text=texto, command=comando).pack(side="right", padx=2)
+            estilo = "danger-outline" if texto.startswith("Borrar") else "secondary-outline"
+            ttk.Button(arriba, text=texto, command=comando, bootstyle=estilo).pack(side="right", padx=3)
     ui.botones(marco, [("Nuevo estudiante", nuevo), ("Editar", modificar), ("Borrar", borrar)])
     tabla.pack(fill="both", expand=True)
     tabla.bind("<Double-1>", lambda e: modificar())

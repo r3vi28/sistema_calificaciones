@@ -3,8 +3,10 @@ import secrets
 import sqlite3
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
 
 import db
+import logica
 from validar import fecha, validar
 
 HOST, PORT = "127.0.0.1", 8000
@@ -98,7 +100,11 @@ def seccion(u, id_, editar=False):
     if not filas:
         raise FileNotFoundError("Sección no encontrada")
     s = filas[0]
-    s["asignaturas"] = db.q("SELECT * FROM seccion_asignaturas WHERE seccion_id = ?", (id_,))
+    s["asignaturas"] = db.q(
+        "SELECT sa.*, a.nombre FROM seccion_asignaturas sa JOIN asignaturas a ON a.id = sa.asignatura_id"
+        " WHERE sa.seccion_id = ? ORDER BY a.id",
+        (id_,),
+    )
     encargados = [a["maestro_id"] for a in s["asignaturas"]]
     if u["rol"] != "admin" and u["id"] != s["tutor_id"] and (editar or u["id"] not in encargados):
         raise PermissionError("No tiene acceso a esta sección")
@@ -193,6 +199,116 @@ def borrar_estudiante(u, d, id_):
     db.x("DELETE FROM estudiantes WHERE id = ?", (id_,))
 
 
+def permiso_notas(u, seccion_id, asignatura_id):
+    """Para registrar notas: solo la directora o el encargado de la asignatura, y no en años pasados."""
+    s = seccion(u, seccion_id)
+    a = next((a for a in s["asignaturas"] if a["asignatura_id"] == asignatura_id), None)
+    if not a:
+        raise FileNotFoundError("La asignatura no corresponde a esta sección")
+    if u["rol"] != "admin" and a["maestro_id"] != u["id"]:
+        raise PermissionError("Solo el encargado de la asignatura puede registrar sus notas")
+    if not db.q("SELECT 1 FROM centro WHERE anio_escolar = ?", (s["anio_escolar"],)):
+        raise PermissionError("Las notas de años anteriores no se pueden modificar")
+    return s
+
+
+def ver_boletin(u, d, estudiante_id):
+    """Todas las áreas de un estudiante y su estado general. editable: si el usuario puede registrar esa área."""
+    filas = db.q("SELECT seccion_id FROM estudiantes WHERE id = ?", (estudiante_id,))
+    if not filas:
+        raise FileNotFoundError("Estudiante no encontrado")
+    s = seccion(u, filas[0]["seccion_id"])
+    areas, competencias = [], []
+    for a in s["asignaturas"]:
+        datos = calcular(s, a["asignatura_id"])
+        competencias = datos["competencias"]
+        e = next(e for e in datos["estudiantes"] if e["id"] == estudiante_id)
+        editable = u["rol"] == "admin" or a["maestro_id"] == u["id"]
+        areas.append(e | {"id": a["asignatura_id"], "asignatura": a["nombre"], "editable": editable})
+    return {"areas": areas, "competencias": competencias, "estado": logica.estado(areas)}
+
+
+def ver_resumen(u, d, seccion_id):
+    """Nota final de cada asignatura y estado general de todos los estudiantes de la sección."""
+    s = seccion(u, seccion_id)
+    estudiantes = {e["id"]: e for e in db.q(
+        "SELECT id, numero, nombre FROM estudiantes WHERE seccion_id = ? ORDER BY numero", (seccion_id,))}
+    areas = {i: [] for i in estudiantes}
+    for a in s["asignaturas"]:
+        for e in calcular(s, a["asignatura_id"])["estudiantes"]:
+            estudiantes[e["id"]][f"a{a['asignatura_id']}"] = e["final"]
+            areas[e["id"]].append(e)
+    for i, e in estudiantes.items():
+        e["estado"] = logica.estado(areas[i])
+    asignaturas = [{"id": a["asignatura_id"], "nombre": a["nombre"]} for a in s["asignaturas"]]
+    return {"asignaturas": asignaturas, "estudiantes": list(estudiantes.values())}
+
+
+def calcular(s, asignatura_id):
+    """Calificaciones de todos los estudiantes de la sección s en una asignatura."""
+    seccion_id = s["id"]
+    competencias = db.q(
+        "SELECT id, codigo, titulo FROM competencias WHERE curso = ? AND activa = 1 ORDER BY codigo", (s["curso"],)
+    )
+    estudiantes = db.q("SELECT id, numero, nombre, retirado FROM estudiantes WHERE seccion_id = ? ORDER BY numero", (seccion_id,))
+    notas = db.q(
+        "SELECT n.* FROM notas n JOIN estudiantes e ON e.id = n.estudiante_id WHERE e.seccion_id = ? AND n.asignatura_id = ?",
+        (seccion_id, asignatura_id),
+    )
+    finales = db.q(
+        "SELECT f.* FROM notas_finales f JOIN estudiantes e ON e.id = f.estudiante_id"
+        " WHERE e.seccion_id = ? AND f.asignatura_id = ?",
+        (seccion_id, asignatura_id),
+    )
+    for e in estudiantes:
+        suyas = {(n["competencia_id"], n["periodo"]): n for n in notas if n["estudiante_id"] == e["id"]}
+        e |= logica.area(competencias, suyas, next((f for f in finales if f["estudiante_id"] == e["id"]), {}))
+    return {"competencias": competencias, "estudiantes": estudiantes}
+
+
+def guardar_nota(u, d, _):
+    """d: estudiante_id, asignatura_id, campo (nota, rp, rec_final, rec_especial), valor,
+    y para nota/rp también competencia_id y periodo."""
+    campo, valor = d.get("campo"), d.get("valor")
+    if campo not in ("nota", "rp", "rec_final", "rec_especial"):
+        raise ValueError("Campo inválido")
+    if valor is not None:
+        if not str(valor).isdigit() or int(valor) > 100:
+            raise ValueError("La calificación debe ser un número entero de 0 a 100")
+        valor = int(valor)
+    filas = db.q("SELECT seccion_id FROM estudiantes WHERE id = ?", (d.get("estudiante_id"),))
+    if not filas:
+        raise FileNotFoundError("Estudiante no encontrado")
+    s = permiso_notas(u, filas[0]["seccion_id"], d.get("asignatura_id"))
+    clave = (d["estudiante_id"], d["asignatura_id"])
+
+    if campo in ("nota", "rp"):
+        clave += (d.get("competencia_id"), d.get("periodo"))
+        donde = "estudiante_id = ? AND asignatura_id = ? AND competencia_id = ? AND periodo = ?"
+        actual = db.q(f"SELECT nota FROM notas WHERE {donde}", clave)
+        nota = actual[0]["nota"] if actual else None
+        if campo == "rp" and valor is not None and (nota is None or nota >= 65):
+            raise ValueError("La recuperación solo aplica si la nota del periodo es menor de 65")
+        db.x(
+            f"INSERT INTO notas (estudiante_id, asignatura_id, competencia_id, periodo, {campo}) VALUES (?, ?, ?, ?, ?)"
+            f" ON CONFLICT (estudiante_id, asignatura_id, competencia_id, periodo) DO UPDATE SET {campo} = excluded.{campo}",
+            clave + (valor,),
+        )
+        if campo == "nota" and (valor is None or valor >= 65):
+            db.x(f"UPDATE notas SET rp = NULL WHERE {donde}", clave)
+    else:
+        e = next(e for e in calcular(s, d["asignatura_id"])["estudiantes"] if e["id"] == d["estudiante_id"])
+        if campo == "rec_final" and valor is not None and (e["final"] is None or e["final"] >= 65):
+            raise ValueError("La recuperación final solo aplica si la calificación final es menor de 65")
+        if campo == "rec_especial" and valor is not None and (e["rec_final"] is None or e["rec_final"] >= 65):
+            raise ValueError("La recuperación especial solo aplica si la recuperación final es menor de 65")
+        db.x(
+            f"INSERT INTO notas_finales (estudiante_id, asignatura_id, {campo}) VALUES (?, ?, ?)"
+            f" ON CONFLICT (estudiante_id, asignatura_id) DO UPDATE SET {campo} = excluded.{campo}",
+            clave + (valor,),
+        )
+
+
 RUTAS = {
     ("GET", "estado"): lambda u, d, _: {"ok": True},
     ("POST", "login"): login,
@@ -212,6 +328,9 @@ RUTAS = {
     ("POST", "estudiantes"): guardar_estudiante,
     ("PUT", "estudiantes"): guardar_estudiante,
     ("DELETE", "estudiantes"): borrar_estudiante,
+    ("PUT", "notas"): guardar_nota,
+    ("GET", "boletin"): ver_boletin,
+    ("GET", "resumen"): ver_resumen,
 }
 PUBLICAS = {"estado", "login"}
 
@@ -219,7 +338,8 @@ PUBLICAS = {"estado", "login"}
 class Handler(BaseHTTPRequestHandler):
     def atender(self):
         try:
-            _, ruta, *resto = self.path.split("/")
+            camino, _, consulta = self.path.partition("?")
+            _, ruta, *resto = camino.split("/")
             id_ = int(resto[0]) if resto else None
             funcion = RUTAS.get((self.command, ruta))
             if not funcion:
@@ -228,6 +348,7 @@ class Handler(BaseHTTPRequestHandler):
             if not usuario and ruta not in PUBLICAS:
                 raise PermissionError("Sesión no válida, vuelva a entrar")
             datos = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or "{}")
+            datos |= {k: v[0] for k, v in parse_qs(consulta).items()}
             self.responder(200, funcion(usuario, datos, id_) or {})
         except sqlite3.IntegrityError:
             self.responder(400, {"error": "Datos duplicados o inválidos"})

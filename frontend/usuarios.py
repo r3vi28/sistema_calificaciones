@@ -1,4 +1,6 @@
-from tkinter import messagebox, ttk
+from tkinter import messagebox
+
+import ttkbootstrap as ttk
 
 import api
 import ui
